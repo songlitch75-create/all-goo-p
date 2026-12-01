@@ -1,0 +1,8 @@
+{
+  "name": "AQUA STUDIO 2.0",
+  "description": "AQUA STUDIO — From Design to Digital Business. Complete digital design and web development agency platform with public showcase, client portal, and business management dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

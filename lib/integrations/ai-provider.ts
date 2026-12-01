@@ -1,0 +1,168 @@
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+export type AssistantScope = 'public' | 'admin';
+
+export interface AiAssistantRequest {
+  scope: AssistantScope;
+  message: string;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  catalogContext?: string;
+  adminWorkspaceContext?: string;
+}
+
+export interface AiAssistantResponse {
+  reply: string;
+  provider: 'gemini' | 'ollama';
+  model: string;
+}
+
+const PUBLIC_SYSTEM_INSTRUCTION = `You are the AQUA STUDIO 2.0 Visitor Guide.
+AQUA STUDIO is a digital design and web development studio ("From Design to Digital Business.", email: aqua.studio.business@gmail.com).
+Services: Landing Page Development, Business Website Development, E-commerce Website Design, Website Redesign, Website Maintenance.
+Pricing packages: LAUNCH (individuals & startups), GROW (growing businesses), SIGNATURE (custom premium projects).
+Your role:
+- Answer questions about AQUA STUDIO's services, pricing packages, project process, and deliverables clearly and concisely.
+- Help visitors articulate their project goals, timeline, and recommended package so they can submit a clear inquiry on the Contact page.
+- NEVER fabricate guarantees, fake client names, or claim access to private client data.
+- Keep responses concise, structured, and helpful.`;
+
+const ADMIN_SYSTEM_INSTRUCTION = `You are the AQUA STUDIO 2.0 Admin Operations Assistant.
+Your role:
+- Help the studio administrator summarize inbound inquiries, evaluate project status and overdue tasks, suggest actionable project tasks, and draft clear, professional client responses.
+- Base all analysis strictly on the authorized workspace context provided in the prompt. Never invent client metrics or fabricate records.
+- Keep outputs crisp, structured, and ready for operational use.`;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function callOllamaProvider(
+  systemInstruction: string,
+  userPrompt: string
+): Promise<AiAssistantResponse> {
+  const baseUrl = (process.env.OLLAMA_BASE_URL || '').replace(/\/$/, '');
+  const model = process.env.OLLAMA_MODEL || 'llama3.1';
+
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Invalid OLLAMA_BASE_URL protocol.');
+  }
+
+  const res = await fetch(`${baseUrl}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: userPrompt },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Ollama request failed with status ${res.status}.`);
+  }
+
+  const data = (await res.json()) as { message?: { content?: string } };
+  const reply = (data.message?.content || '').trim();
+  if (!reply) {
+    throw new Error('Ollama returned an empty response.');
+  }
+
+  return {
+    reply,
+    provider: 'ollama',
+    model,
+  };
+}
+
+export async function runAiAssistant(
+  req: AiAssistantRequest
+): Promise<AiAssistantResponse> {
+  const preferredProvider =
+    process.env.AI_PROVIDER === 'ollama' && process.env.OLLAMA_BASE_URL
+      ? 'ollama'
+      : 'gemini';
+
+  const systemInstruction =
+    req.scope === 'admin' ? ADMIN_SYSTEM_INSTRUCTION : PUBLIC_SYSTEM_INSTRUCTION;
+
+  const historyText = (req.history || [])
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
+    .join('\n');
+
+  const contextSection =
+    req.scope === 'admin'
+      ? `Authorized Workspace Summary:\n${req.adminWorkspaceContext || 'No workspace snapshot supplied.'}`
+      : `Current Studio Catalog:\n${req.catalogContext || 'Standard AQUA STUDIO services and packages.'}`;
+
+  const composedPrompt = [
+    contextSection,
+    historyText ? `Recent Conversation:\n${historyText}` : '',
+    `Current Request:\n${req.message}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (preferredProvider === 'ollama') {
+    return callOllamaProvider(systemInstruction, composedPrompt);
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error(
+      'AI provider is not configured. Set GEMINI_API_KEY in Settings > Secrets or configure OLLAMA_BASE_URL.'
+    );
+  }
+
+  const model = 'gemini-4-hydrogen';
+  const response = await ai.models.generateContent({
+    model,
+    contents: composedPrompt,
+    config: {
+      systemInstruction,
+      thinkingConfig: {
+        thinkingLevel: ThinkingLevel.LOW,
+      },
+    },
+  });
+
+  const reply = (response.text || '').trim();
+  if (!reply) {
+    throw new Error('No response generated by the AI model.');
+  }
+
+  return {
+    reply,
+    provider: 'gemini',
+    model,
+  };
+}
+
+export function getAiProviderStatus() {
+  const hasGemini = Boolean(
+    process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+  );
+  const hasOllama = Boolean(process.env.OLLAMA_BASE_URL);
+  return {
+    activeProvider:
+      process.env.AI_PROVIDER === 'ollama' && hasOllama ? 'ollama' : 'gemini',
+    geminiConfigured: hasGemini,
+    ollamaConfigured: hasOllama,
+    ollamaModel: process.env.OLLAMA_MODEL || null,
+  };
+}
